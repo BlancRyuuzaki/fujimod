@@ -1219,10 +1219,10 @@ impl Bus {
         self.mark_deferred();
         self.pass = None;
         self.known.changed(id);
+        self.mark_external(id);
         self.mark(id);
     }
     fn mark(&mut self, id: usize) {
-        self.mark_external(id);
         if !self.dirty[id] {
             self.dirty[id] = true;
             self.touched.push(id);
@@ -1929,14 +1929,19 @@ impl Bus {
         if device >= self.len() {
             return Err("external dependency targets absent device".into());
         }
-        self.touch(device);
+        self.mark_deferred();
+        self.pass = None;
+        self.known.changed(device);
+        self.mark(device);
         if self
             .deadline(device, host.now())
             .is_some_and(|at| at <= host.now())
+            && self.advance_dependency(host, device)?
         {
-            self.advance_dependency(host, device)?;
+            self.mark_external(device);
+            self.wake_dependents(host, device)?;
         }
-        self.wake_dependents(host, device)
+        Ok(())
     }
     fn advance_dependency(&mut self, host: &mut dyn Host, id: usize) -> Result<bool, String> {
         let mut cx = Cx::new(host, usize::MAX, 0, id);
@@ -2017,7 +2022,6 @@ impl Bus {
                 } else if self.known.steady[id] {
                     continue;
                 } else {
-                    self.mark_external(id);
                     self.deferred_asked.push(id);
                 }
                 let deadline = self.deadline(id, now);
@@ -2040,6 +2044,7 @@ impl Bus {
                     if !advanced {
                         continue;
                     }
+                    self.mark_external(id);
                     self.wake_queue.push(id);
                 }
             }
@@ -2142,6 +2147,9 @@ impl Bus {
         for (id, w) in self.windows.iter_mut().enumerate() {
             if w.device.set_scene(input)? {
                 consumed = true;
+                if !self.external_sources.is_empty() && self.external_sources.contains(&id) {
+                    self.external_wakes.insert(id);
+                }
                 if !self.dirty[id] {
                     self.dirty[id] = true;
                     self.touched.push(id);
